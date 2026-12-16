@@ -84,6 +84,16 @@ public abstract class ApiTestBase : IAsyncLifetime
         return await ReadJsonAsync<SensorCreatedResponse>(response);
     }
 
+    protected async Task<HttpResponseMessage> SendMeasurementAsync(object body, string apiKey)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/api/measurements")
+        {
+            Content = JsonContent.Create(body)
+        };
+        request.Headers.Add("X-API-Key", apiKey);
+        return await Client.SendAsync(request, TestCancellation);
+    }
+
     protected static async Task<T> ReadJsonAsync<T>(HttpResponseMessage response) where T : class
     {
         var result = await response.Content.ReadFromJsonAsync<T>(cancellationToken: TestCancellation);

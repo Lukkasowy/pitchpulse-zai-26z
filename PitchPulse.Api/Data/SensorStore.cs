@@ -8,14 +8,20 @@ namespace PitchPulse.Api.Data;
 
 public class SensorStore(PitchPulseDbContext dbContext, TimeProvider timeProvider)
 {
-    public Task<List<Sensor>> GetAllAsync(CancellationToken cancellationToken)
+    public Task<List<SensorResponse>> GetAllAsync(CancellationToken cancellationToken)
     {
-        return dbContext.Sensors.AsNoTracking().OrderBy(sensor => sensor.Id).ToListAsync(cancellationToken);
+        return dbContext.Sensors
+            .OrderBy(s => s.Id)
+            .Select(s => new SensorResponse(s.Id, s.Name, s.SeriesId, s.CreatedAt))
+            .ToListAsync(cancellationToken);
     }
 
-    public Task<Sensor?> GetByIdAsync(int id, CancellationToken cancellationToken)
+    public Task<SensorResponse?> GetByIdAsync(int id, CancellationToken cancellationToken)
     {
-        return dbContext.Sensors.AsNoTracking().SingleOrDefaultAsync(sensor => sensor.Id == id, cancellationToken);
+        return dbContext.Sensors
+            .Where(s => s.Id == id)
+            .Select(s => new SensorResponse(s.Id, s.Name, s.SeriesId, s.CreatedAt))
+            .SingleOrDefaultAsync(cancellationToken);
     }
 
     public async Task<SensorCreatedResponse?> RegisterAsync(SensorRequest request, CancellationToken cancellationToken)
@@ -26,12 +32,14 @@ public class SensorStore(PitchPulseDbContext dbContext, TimeProvider timeProvide
         }
 
         var apiKey = OpaqueTokens.Create();
+        var now = timeProvider.GetUtcNow();
         var sensor = new Sensor
         {
             Name = request.Name,
             SeriesId = request.SeriesId,
             ApiKeyHash = OpaqueTokens.Hash(apiKey),
-            CreatedAt = timeProvider.GetUtcNow()
+            // PostgreSQL przechowuje czas z dokładnością do mikrosekundy.
+            CreatedAt = now.AddTicks(-(now.Ticks % TimeSpan.TicksPerMicrosecond))
         };
         dbContext.Sensors.Add(sensor);
 

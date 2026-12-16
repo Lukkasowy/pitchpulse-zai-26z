@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using PitchPulse.Api.Models;
 using Xunit;
@@ -37,12 +38,12 @@ public class MeasurementTests : ApiTestBase
         using var rejected = await SendMeasurementAsync(new { value = 140 }, sensor.ApiKey);
         await AssertProblemAsync(rejected, HttpStatusCode.Unauthorized);
 
-        var retained = await Client.GetFromJsonAsync<Measurement>(first.Headers.Location, TestCancellation);
-        Assert.NotNull(retained);
-        Assert.Equal(saved.Id, retained.Id);
-        Assert.Equal(saved.Value, retained.Value);
-        Assert.Equal(saved.Timestamp, retained.Timestamp);
-        Assert.Null(retained.SensorId);
+        await AssertRequestFailsAsync(HttpStatusCode.NotFound, HttpMethod.Get, $"/api/sensors/{sensor.Id}", token: login.AccessToken);
+        var retained = await Client.GetFromJsonAsync<JsonElement>(first.Headers.Location, TestCancellation);
+        Assert.Equal(saved.Id, retained.GetProperty("id").GetInt32());
+        Assert.Equal(saved.Value, retained.GetProperty("value").GetDouble());
+        Assert.Equal(saved.Timestamp, retained.GetProperty("timestamp").GetDateTimeOffset());
+        Assert.False(retained.TryGetProperty("sensorId", out _));
     }
 
     [Fact]
@@ -141,12 +142,5 @@ public class MeasurementTests : ApiTestBase
             (write.StatusCode, update.StatusCode) is (HttpStatusCode.Created, HttpStatusCode.Conflict)
                 or (HttpStatusCode.UnprocessableEntity, HttpStatusCode.OK),
             $"POST returned {write.StatusCode}, PUT returned {update.StatusCode}.");
-    }
-
-    private async Task<HttpResponseMessage> SendMeasurementAsync(object body, string apiKey)
-    {
-        using var request = new HttpRequestMessage(HttpMethod.Post, "/api/measurements") { Content = JsonContent.Create(body) };
-        request.Headers.Add("X-API-Key", apiKey);
-        return await Client.SendAsync(request, TestCancellation);
     }
 }
