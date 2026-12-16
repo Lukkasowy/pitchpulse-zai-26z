@@ -20,11 +20,7 @@ public class SeriesController : ControllerBase
     public async Task<ActionResult<IReadOnlyList<SeriesResponse>>> GetAll(CancellationToken cancellationToken)
     {
         var series = await _seriesStore.GetAllAsync(cancellationToken);
-        var response = series
-            .Select(SeriesResponse.FromModel)
-            .ToList();
-
-        return Ok(response);
+        return Ok(series.Select(SeriesResponse.FromModel).ToList());
     }
 
     [HttpGet("{id:int}")]
@@ -91,10 +87,11 @@ public class SeriesController : ControllerBase
                 statusCode: StatusCodes.Status422UnprocessableEntity,
                 title: "Nie znaleziono zawodnika.",
                 detail: "Wybierz istniejącego zawodnika albo pomiń playerId."),
-            _ => Problem(
+            SeriesWriteError.RangeConflict => Problem(
                 statusCode: StatusCodes.Status409Conflict,
                 title: "Zakres wyklucza zapisane pomiary.",
-                detail: "Nowy przedział musi obejmować wszystkie wartości zapisane w tej serii.")
+                detail: "Nowy przedział musi obejmować wszystkie wartości zapisane w tej serii."),
+            _ => throw new ArgumentOutOfRangeException(nameof(error), error, null)
         };
     }
 }

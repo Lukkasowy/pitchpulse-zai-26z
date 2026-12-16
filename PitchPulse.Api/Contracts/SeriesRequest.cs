@@ -9,7 +9,10 @@ public class SeriesRequest
     [Required, MaxLength(100)]
     public required string Name { get; init; }
 
+    [JsonNumberHandling(JsonNumberHandling.Strict)]
     public required double MinValue { get; init; }
+
+    [JsonNumberHandling(JsonNumberHandling.Strict)]
     public required double MaxValue { get; init; }
 
     [Required, StringLength(7, MinimumLength = 7), RegularExpression("^#[0-9A-Fa-f]{6}$")]

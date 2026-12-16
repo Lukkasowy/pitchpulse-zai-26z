@@ -1,5 +1,4 @@
 using System.Net;
-using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -20,7 +19,7 @@ public class SensorTests : ApiTestBase
         Assert.Equal(HttpStatusCode.Created, registration.StatusCode);
         Assert.True(registration.Headers.CacheControl?.NoStore);
         Assert.NotNull(registration.Headers.Location);
-        var sensor = (await registration.Content.ReadFromJsonAsync<SensorCreatedResponse>(cancellationToken: TestCancellation))!;
+        var sensor = await ReadJsonAsync<SensorCreatedResponse>(registration);
         Assert.Equal(1, sensor.SeriesId);
         Assert.Equal("Pulsometr", sensor.Name);
         Assert.True(sensor.ApiKey.Length >= 32);
@@ -46,17 +45,17 @@ public class SensorTests : ApiTestBase
     public async Task SensorEndpointsRequireAdminAndRejectInvalidRegistration()
     {
         var input = new { name = "Pulsometr", seriesId = 1 };
-        await AssertProblemAsync(await SendAsync(HttpMethod.Get, "/api/sensors"), HttpStatusCode.Unauthorized);
-        await AssertProblemAsync(await SendAsync(HttpMethod.Get, "/api/sensors/1"), HttpStatusCode.Unauthorized);
-        await AssertProblemAsync(await SendAsync(HttpMethod.Post, "/api/sensors", input), HttpStatusCode.Unauthorized);
-        await AssertProblemAsync(await SendAsync(HttpMethod.Delete, "/api/sensors/1"), HttpStatusCode.Unauthorized);
+        await AssertRequestFailsAsync(HttpStatusCode.Unauthorized, HttpMethod.Get, "/api/sensors");
+        await AssertRequestFailsAsync(HttpStatusCode.Unauthorized, HttpMethod.Get, "/api/sensors/1");
+        await AssertRequestFailsAsync(HttpStatusCode.Unauthorized, HttpMethod.Post, "/api/sensors", input);
+        await AssertRequestFailsAsync(HttpStatusCode.Unauthorized, HttpMethod.Delete, "/api/sensors/1");
 
         var login = await LoginAsync();
-        await AssertProblemAsync(await SendAsync(HttpMethod.Post, "/api/sensors", new { name = "Pulsometr" }, login.AccessToken), HttpStatusCode.BadRequest);
-        await AssertProblemAsync(await SendAsync(HttpMethod.Post, "/api/sensors", new { name = " ", seriesId = 1 }, login.AccessToken), HttpStatusCode.BadRequest);
-        await AssertProblemAsync(await SendAsync(HttpMethod.Post, "/api/sensors", new { name = "Pulsometr", seriesId = 999999 }, login.AccessToken), HttpStatusCode.UnprocessableEntity);
-        await AssertProblemAsync(await SendAsync(HttpMethod.Get, "/api/sensors/999999", token: login.AccessToken), HttpStatusCode.NotFound);
-        await AssertProblemAsync(await SendAsync(HttpMethod.Delete, "/api/sensors/999999", token: login.AccessToken), HttpStatusCode.NotFound);
+        await AssertRequestFailsAsync(HttpStatusCode.BadRequest, HttpMethod.Post, "/api/sensors", new { name = "Pulsometr" }, login.AccessToken);
+        await AssertRequestFailsAsync(HttpStatusCode.BadRequest, HttpMethod.Post, "/api/sensors", new { name = " ", seriesId = 1 }, login.AccessToken);
+        await AssertRequestFailsAsync(HttpStatusCode.UnprocessableEntity, HttpMethod.Post, "/api/sensors", new { name = "Pulsometr", seriesId = 999999 }, login.AccessToken);
+        await AssertRequestFailsAsync(HttpStatusCode.NotFound, HttpMethod.Get, "/api/sensors/999999", token: login.AccessToken);
+        await AssertRequestFailsAsync(HttpStatusCode.NotFound, HttpMethod.Delete, "/api/sensors/999999", token: login.AccessToken);
         await using var db = OpenDatabase();
         Assert.False(await db.Sensors.AnyAsync(TestCancellation));
     }
@@ -65,12 +64,8 @@ public class SensorTests : ApiTestBase
     public async Task RemovingASensorKeepsItsMeasurementAndRemovingTheSeriesDeletesBoth()
     {
         var login = await LoginAsync();
-        using var firstRegistration = await SendAsync(HttpMethod.Post, "/api/sensors", new { name = "Pulsometr A", seriesId = 1 }, login.AccessToken);
-        using var secondRegistration = await SendAsync(HttpMethod.Post, "/api/sensors", new { name = "Pulsometr B", seriesId = 1 }, login.AccessToken);
-        Assert.Equal(HttpStatusCode.Created, firstRegistration.StatusCode);
-        Assert.Equal(HttpStatusCode.Created, secondRegistration.StatusCode);
-        var first = (await firstRegistration.Content.ReadFromJsonAsync<SensorCreatedResponse>(cancellationToken: TestCancellation))!;
-        var second = (await secondRegistration.Content.ReadFromJsonAsync<SensorCreatedResponse>(cancellationToken: TestCancellation))!;
+        var first = await RegisterSensorAsync(login.AccessToken, "Pulsometr A");
+        var second = await RegisterSensorAsync(login.AccessToken, "Pulsometr B");
         Assert.NotEqual(first.ApiKey, second.ApiKey);
 
         await using var db = OpenDatabase();
@@ -79,16 +74,18 @@ public class SensorTests : ApiTestBase
         db.Measurements.AddRange(measurement, secondMeasurement);
         await db.SaveChangesAsync(TestCancellation);
 
-        Assert.Equal(HttpStatusCode.NoContent, (await SendAsync(HttpMethod.Delete, $"/api/sensors/{first.Id}", token: login.AccessToken)).StatusCode);
-        await AssertProblemAsync(await SendAsync(HttpMethod.Get, $"/api/sensors/{first.Id}", token: login.AccessToken), HttpStatusCode.NotFound);
-        using var retained = await _client.GetAsync($"/api/measurements/{measurement.Id}", TestCancellation);
+        using var deleteSensor = await SendAsync(HttpMethod.Delete, $"/api/sensors/{first.Id}", token: login.AccessToken);
+        Assert.Equal(HttpStatusCode.NoContent, deleteSensor.StatusCode);
+        await AssertRequestFailsAsync(HttpStatusCode.NotFound, HttpMethod.Get, $"/api/sensors/{first.Id}", token: login.AccessToken);
+        using var retained = await Client.GetAsync($"/api/measurements/{measurement.Id}", TestCancellation);
         Assert.Equal(HttpStatusCode.OK, retained.StatusCode);
         using var retainedJson = JsonDocument.Parse(await retained.Content.ReadAsStringAsync(TestCancellation));
         Assert.False(retainedJson.RootElement.TryGetProperty("sensorId", out _));
         Assert.Equal(150, retainedJson.RootElement.GetProperty("value").GetDouble());
 
-        Assert.Equal(HttpStatusCode.NoContent, (await SendAsync(HttpMethod.Delete, "/api/series/1", token: login.AccessToken)).StatusCode);
-        await AssertProblemAsync(await SendAsync(HttpMethod.Get, $"/api/sensors/{second.Id}", token: login.AccessToken), HttpStatusCode.NotFound);
+        using var deleteSeries = await SendAsync(HttpMethod.Delete, "/api/series/1", token: login.AccessToken);
+        Assert.Equal(HttpStatusCode.NoContent, deleteSeries.StatusCode);
+        await AssertRequestFailsAsync(HttpStatusCode.NotFound, HttpMethod.Get, $"/api/sensors/{second.Id}", token: login.AccessToken);
         Assert.False(await db.Measurements.AnyAsync(item => item.SeriesId == 1, TestCancellation));
     }
 }
