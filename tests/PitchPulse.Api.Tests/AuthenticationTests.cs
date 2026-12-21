@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text;
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using PitchPulse.Api.Contracts;
 using PitchPulse.Api.Security;
@@ -125,6 +126,23 @@ public class AuthenticationTests : ApiTestBase
         using var measurements = await Client.GetAsync("/api/measurements", TestCancellation);
         Assert.Equal(HttpStatusCode.OK, series.StatusCode);
         Assert.Equal(HttpStatusCode.OK, measurements.StatusCode);
+    }
+
+    [Fact]
+    public async Task EmptyLoginFieldsReturnAListOfValidationErrors()
+    {
+        var credentials = new { username = "", password = "" };
+        using var response = await SendAsync(HttpMethod.Post, "/api/auth/login", credentials);
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+
+        using var body = await ReadJsonAsync<JsonDocument>(response);
+        var errors = body.RootElement.GetProperty("errors");
+        Assert.Equal(JsonValueKind.Array, errors.ValueKind);
+
+        var fields = errors.EnumerateArray().Select(error => error.GetProperty("field").GetString());
+        Assert.Equal(["password", "username"], fields.Order());
+        Assert.All(errors.EnumerateArray(), error =>
+            Assert.False(string.IsNullOrWhiteSpace(error.GetProperty("message").GetString())));
     }
 
     [Fact]
