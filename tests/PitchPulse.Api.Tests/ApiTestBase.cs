@@ -15,6 +15,7 @@ using Xunit;
 
 namespace PitchPulse.Api.Tests;
 
+// Wspólna konfiguracja API i oddzielnej bazy dla każdego testu powstała z pomocą AI.
 public abstract class ApiTestBase : IAsyncLifetime
 {
     protected const string Username = "test-admin";
@@ -22,7 +23,7 @@ public abstract class ApiTestBase : IAsyncLifetime
     private readonly string _databaseName = "pitchpulse_tests_" + Guid.NewGuid().ToString("N");
     private DbContextOptions<PitchPulseDbContext>? _dbOptions;
     private AppFactory? _factory;
-    protected HttpClient _client = null!;
+    protected HttpClient Client { get; private set; } = null!;
     protected static CancellationToken TestCancellation => TestContext.Current.CancellationToken;
 
     public async ValueTask InitializeAsync()
@@ -39,12 +40,12 @@ public abstract class ApiTestBase : IAsyncLifetime
         await AdministratorSetup.CreateAsync(db, AccountConfiguration(Password));
 
         _factory = new AppFactory(connection.ConnectionString);
-        _client = _factory.CreateClient();
+        Client = _factory.CreateClient();
     }
 
     public async ValueTask DisposeAsync()
     {
-        _client?.Dispose();
+        Client?.Dispose();
         if (_factory is not null)
         {
             await _factory.DisposeAsync();
@@ -59,22 +60,69 @@ public abstract class ApiTestBase : IAsyncLifetime
 
     protected PitchPulseDbContext OpenDatabase() => new(_dbOptions!);
 
-    protected static IConfiguration AccountConfiguration(string password) => new ConfigurationBuilder()
-        .AddInMemoryCollection(new Dictionary<string, string?> { ["Admin:Username"] = Username, ["Admin:Password"] = password }).Build();
+    protected static IConfiguration AccountConfiguration(string password)
+    {
+        var settings = new Dictionary<string, string?>
+        {
+            ["Admin:Username"] = Username,
+            ["Admin:Password"] = password
+        };
+        return new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
+    }
 
     protected async Task<LoginResponse> LoginAsync(string password = Password)
     {
-        var response = await SendAsync(HttpMethod.Post, "/api/auth/login", new { username = Username, password });
+        using var response = await SendAsync(HttpMethod.Post, "/api/auth/login", new { username = Username, password });
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        return (await response.Content.ReadFromJsonAsync<LoginResponse>(cancellationToken: TestCancellation))!;
+        return await ReadJsonAsync<LoginResponse>(response);
     }
 
-    protected async Task<HttpResponseMessage> SendAsync(HttpMethod method, string path, object? body = null, string? token = null)
+    protected async Task<SensorCreatedResponse> RegisterSensorAsync(string token, string name = "Pulsometr")
+    {
+        using var response = await SendAsync(HttpMethod.Post, "/api/sensors", new { name, seriesId = 1 }, token);
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        return await ReadJsonAsync<SensorCreatedResponse>(response);
+    }
+
+    protected async Task<HttpResponseMessage> SendMeasurementAsync(object body, string apiKey)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/api/measurements")
+        {
+            Content = JsonContent.Create(body)
+        };
+        request.Headers.Add("X-API-Key", apiKey);
+        return await Client.SendAsync(request, TestCancellation);
+    }
+
+    protected static async Task<T> ReadJsonAsync<T>(HttpResponseMessage response) where T : class
+    {
+        var result = await response.Content.ReadFromJsonAsync<T>(cancellationToken: TestCancellation);
+        Assert.NotNull(result);
+        return result;
+    }
+
+    protected async Task<HttpResponseMessage> SendAsync(
+        HttpMethod method, string path, object? body = null, string? token = null)
     {
         using var request = new HttpRequestMessage(method, path);
-        if (body is not null) request.Content = JsonContent.Create(body);
-        if (token is not null) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-        return await _client.SendAsync(request, TestCancellation);
+        if (body is not null)
+        {
+            request.Content = JsonContent.Create(body);
+        }
+
+        if (token is not null)
+        {
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        }
+
+        return await Client.SendAsync(request, TestCancellation);
+    }
+
+    protected async Task AssertRequestFailsAsync(
+        HttpStatusCode status, HttpMethod method, string path, object? body = null, string? token = null)
+    {
+        using var response = await SendAsync(method, path, body, token);
+        await AssertProblemAsync(response, status);
     }
 
     protected static async Task AssertProblemAsync(HttpResponseMessage response, HttpStatusCode status)

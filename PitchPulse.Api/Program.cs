@@ -1,5 +1,8 @@
+using System.Text.Json;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Infrastructure;
 using Microsoft.EntityFrameworkCore;
 using PitchPulse.Api.Data;
 using PitchPulse.Api.Security;
@@ -9,7 +12,8 @@ var createAdmin = args.Contains("--create-admin");
 var migrateDatabase = args.Contains("--migrate");
 var builder = WebApplication.CreateBuilder(args.Where(argument => argument is not ("--create-admin" or "--migrate")).ToArray());
 
-builder.Services.AddControllers(options => options.ReturnHttpNotAcceptable = true);
+builder.Services.AddControllers(options => options.ReturnHttpNotAcceptable = true)
+    .ConfigureApiBehaviorOptions(options => options.InvalidModelStateResponseFactory = InvalidRequest);
 builder.Services.AddProblemDetails();
 
 var connectionString = DatabaseConnection.FromConfiguration(builder.Configuration);
@@ -64,5 +68,25 @@ app.UseRateLimiter();
 app.MapControllers();
 
 app.Run();
+
+static IActionResult InvalidRequest(ActionContext context)
+{
+    var factory = context.HttpContext.RequestServices.GetRequiredService<ProblemDetailsFactory>();
+    var problem = factory.CreateProblemDetails(
+        context.HttpContext, StatusCodes.Status400BadRequest, title: "Niepoprawne dane żądania.");
+
+    problem.Extensions["errors"] = context.ModelState.SelectMany(entry =>
+    {
+        var key = entry.Key.StartsWith("$.", StringComparison.Ordinal) ? entry.Key[2..] : entry.Key;
+        var field = JsonNamingPolicy.CamelCase.ConvertName(key);
+        return entry.Value?.Errors.Select(error => new
+        {
+            field,
+            message = string.IsNullOrEmpty(error.ErrorMessage) ? "Niepoprawna wartość." : error.ErrorMessage
+        }) ?? [];
+    }).ToArray();
+
+    return new BadRequestObjectResult(problem);
+}
 
 public partial class Program { }

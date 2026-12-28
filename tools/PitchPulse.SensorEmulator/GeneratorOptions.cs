@@ -71,7 +71,7 @@ internal record GeneratorOptions(Uri Api, string Key, string Pattern, double Min
             throw new ArgumentException("Użyj trybu live bez --start albo history z --start i --count.");
         }
 
-        if (!Regex.IsMatch(startText, @"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$") ||
+        if (!Regex.IsMatch(startText, @"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})\z") ||
             !DateTimeOffset.TryParse(startText, CultureInfo.InvariantCulture, DateTimeStyles.None, out var start))
         {
             throw new ArgumentException("Podaj --start jako datę ISO 8601 ze strefą, np. 2026-11-06T18:30:00Z.");

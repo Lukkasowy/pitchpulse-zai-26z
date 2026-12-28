@@ -13,21 +13,19 @@ namespace PitchPulse.Api.Controllers;
 
 [ApiController]
 [Route("api/measurements")]
-public class MeasurementsController : ControllerBase
+public class MeasurementsController(
+    MeasurementStore measurementStore,
+    TimeProvider timeProvider,
+    ILogger<MeasurementsController> logger) : ControllerBase
 {
-    private readonly MeasurementStore _measurementStore;
-    private readonly TimeProvider _timeProvider;
-    private readonly ILogger<MeasurementsController> _logger;
-
-    public MeasurementsController(MeasurementStore measurementStore, TimeProvider timeProvider, ILogger<MeasurementsController> logger)
-    {
-        _measurementStore = measurementStore;
-        _timeProvider = timeProvider;
-        _logger = logger;
-    }
-
     [HttpGet]
-    public async Task<ActionResult<IReadOnlyList<Measurement>>> GetAll([FromQuery] string? series, [FromQuery] string? from, [FromQuery] string? to, [FromQuery] string sort = "timestamp", [FromQuery] int limit = 1000, CancellationToken cancellationToken = default)
+    public async Task<ActionResult<IReadOnlyList<Measurement>>> GetAll(
+        [FromQuery] string? series,
+        [FromQuery] string? from,
+        [FromQuery] string? to,
+        [FromQuery] string sort = "timestamp",
+        [FromQuery] int limit = 1000,
+        CancellationToken cancellationToken = default)
     {
         if (limit < 1 || limit > 10000)
         {
@@ -39,21 +37,9 @@ public class MeasurementsController : ControllerBase
             return InvalidQuery("Sortowanie musi mieć wartość timestamp lub -timestamp.");
         }
 
-        List<int>? seriesIds = null;
-
-        if (series is not null)
+        if (!TryParseSeriesIds(series, out var seriesIds))
         {
-            seriesIds = new List<int>();
-
-            foreach (var part in series.Split(','))
-            {
-                if (!int.TryParse(part, out var id) || id < 1)
-                {
-                    return InvalidQuery("Podaj identyfikatory serii rozdzielone przecinkami, np. 1,3.");
-                }
-
-                seriesIds.Add(id);
-            }
+            return InvalidQuery("Podaj identyfikatory serii rozdzielone przecinkami, np. 1,3.");
         }
 
         if (!TryParseTimestamp(from, out var fromTime) || !TryParseTimestamp(to, out var toTime))
@@ -61,19 +47,20 @@ public class MeasurementsController : ControllerBase
             return InvalidQuery("Daty from i to muszą być zapisane w ISO 8601 ze strefą, np. 2026-11-06T18:30:00Z.");
         }
 
-        if (fromTime.HasValue && toTime.HasValue && fromTime.Value > toTime.Value)
+        if (fromTime > toTime)
         {
             return InvalidQuery("Początek przedziału nie może być późniejszy niż jego koniec.");
         }
 
-        var measurements = await _measurementStore.GetAllAsync(seriesIds, fromTime, toTime, sort == "-timestamp", limit, cancellationToken);
+        var measurements = await measurementStore.GetAllAsync(
+            seriesIds, fromTime, toTime, sort == "-timestamp", limit, cancellationToken);
         return Ok(measurements);
     }
 
     [HttpGet("{id:int}")]
     public async Task<ActionResult<Measurement>> GetById(int id, CancellationToken cancellationToken)
     {
-        var measurement = await _measurementStore.GetByIdAsync(id, cancellationToken);
+        var measurement = await measurementStore.GetByIdAsync(id, cancellationToken);
 
         if (measurement is null)
         {
@@ -92,23 +79,21 @@ public class MeasurementsController : ControllerBase
     {
         var seriesId = int.Parse(User.FindFirstValue(SensorAuthenticationHandler.SeriesIdClaim)!, CultureInfo.InvariantCulture);
         var sensorId = int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!, CultureInfo.InvariantCulture);
-        var now = _timeProvider.GetUtcNow();
-        DateTimeOffset? timestamp = null;
-        if (request.Timestamp.ValueKind != JsonValueKind.Undefined &&
-            (request.Timestamp.ValueKind != JsonValueKind.String || !TryParseTimestamp(request.Timestamp.GetString(), out timestamp)))
+        var now = timeProvider.GetUtcNow();
+        if (!TryReadTimestamp(request.Timestamp, out var timestamp))
         {
-            _logger.LogWarning("Odrzucono pomiar serii {SeriesId}: niepoprawny znacznik czasu.", seriesId);
+            logger.LogWarning("Odrzucono pomiar serii {SeriesId}: niepoprawny znacznik czasu.", seriesId);
             return Problem(statusCode: StatusCodes.Status400BadRequest, title: "Podaj znacznik czasu w formacie ISO 8601 ze strefą czasową.");
         }
 
         if (timestamp > now.AddMinutes(5))
         {
-            _logger.LogWarning("Odrzucono pomiar serii {SeriesId}: znacznik czasu jest zbyt daleko w przyszłości.", seriesId);
+            logger.LogWarning("Odrzucono pomiar serii {SeriesId}: znacznik czasu jest zbyt daleko w przyszłości.", seriesId);
             return Problem(statusCode: StatusCodes.Status422UnprocessableEntity, title: "Znacznik czasu może wyprzedzać czas serwera najwyżej o 5 minut.");
         }
 
         var measurement = new Measurement { SeriesId = seriesId, Value = request.Value, Timestamp = timestamp ?? now };
-        var result = await _measurementStore.CreateAsync(measurement, sensorId, cancellationToken);
+        var result = await measurementStore.CreateAsync(measurement, sensorId, cancellationToken);
         if (result == MeasurementWriteResult.RevokedSensor)
         {
             return Challenge(SensorAuthenticationHandler.SchemeName);
@@ -116,7 +101,7 @@ public class MeasurementsController : ControllerBase
 
         if (result == MeasurementWriteResult.InvalidValue)
         {
-            _logger.LogWarning("Odrzucono pomiar serii {SeriesId}: wartość poza zakresem serii.", seriesId);
+            logger.LogWarning("Odrzucono pomiar serii {SeriesId}: wartość poza zakresem serii.", seriesId);
             return Problem(statusCode: StatusCodes.Status422UnprocessableEntity, title: "Wartość pomiaru jest poza zakresem serii.");
         }
 
@@ -131,6 +116,39 @@ public class MeasurementsController : ControllerBase
             detail: detail);
     }
 
+    private static bool TryParseSeriesIds(string? series, out List<int>? ids)
+    {
+        ids = null;
+        if (series is null)
+        {
+            return true;
+        }
+
+        ids = [];
+        foreach (var part in series.Split(','))
+        {
+            if (!int.TryParse(part, out var id) || id < 1)
+            {
+                return false;
+            }
+
+            ids.Add(id);
+        }
+
+        return true;
+    }
+
+    private static bool TryReadTimestamp(JsonElement value, out DateTimeOffset? timestamp)
+    {
+        timestamp = null;
+        return value.ValueKind switch
+        {
+            JsonValueKind.Undefined => true,
+            JsonValueKind.String => TryParseTimestamp(value.GetString(), out timestamp),
+            _ => false
+        };
+    }
+
     private static bool TryParseTimestamp(string? text, out DateTimeOffset? timestamp)
     {
         timestamp = null;
@@ -140,7 +158,7 @@ public class MeasurementsController : ControllerBase
             return true;
         }
 
-        if (!Regex.IsMatch(text, @"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$") ||
+        if (!Regex.IsMatch(text, @"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})\z") ||
             !DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed))
         {
             return false;

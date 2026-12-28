@@ -14,15 +14,14 @@ public class SensorsController(SensorStore sensorStore) : ControllerBase
     [HttpGet]
     public async Task<ActionResult<IReadOnlyList<SensorResponse>>> GetAll(CancellationToken cancellationToken)
     {
-        var sensors = await sensorStore.GetAllAsync(cancellationToken);
-        return Ok(sensors.Select(SensorResponse.FromModel).ToList());
+        return Ok(await sensorStore.GetAllAsync(cancellationToken));
     }
 
     [HttpGet("{id:int}")]
     public async Task<ActionResult<SensorResponse>> GetById(int id, CancellationToken cancellationToken)
     {
         var sensor = await sensorStore.GetByIdAsync(id, cancellationToken);
-        return sensor is null ? SensorNotFound() : Ok(SensorResponse.FromModel(sensor));
+        return sensor is null ? SensorNotFound() : Ok(sensor);
     }
 
     [HttpPost]
